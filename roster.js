@@ -611,7 +611,6 @@ function sleep(ms) {
     return { token, day };
   }
 
-  
   function resolveRosterDateSequence(rows) {
     const resolved = new WeakMap();
     const now = new Date();
@@ -638,8 +637,6 @@ function sleep(ms) {
         } else if (lastDay == null && weekdays.has(token) && day >= 25) {
           const nextParsed = rows.slice(i + 1).map((r) => parseDayToken(r[dateIdx])).find(Boolean);
           if (nextParsed && nextParsed.day <= 10) {
-            // 첫 행이 전월 말일(예: Mon 30 -> 2026.11.30)인 경우:
-            // lastDay를 0으로 설정하여 다음 행(Thu 03)에서 day < lastDay 월 증가가 발생하지 않도록 함
             const prev = decrementMonth(currentYear, currentMonth);
             currentDate = `${prev.year}.${String(prev.month).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
             lastDay = 0;
