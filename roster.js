@@ -598,49 +598,58 @@ function sleep(ms) {
     return month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
   }
 
+  function decrementMonth(year, month) {
+    return month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 };
+  }
+
+  function parseDayToken(raw) {
+    const parts = String(raw || "").trim().split(/\s+/);
+    if (parts.length !== 2) return null;
+    const token = parts[0].toLowerCase();
+    const day = Number.parseInt(parts[1].replace(/^0+/, "") || "0", 10);
+    if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+    return { token, day };
+  }
+
   function resolveRosterDateSequence(rows) {
     const resolved = new WeakMap();
     const now = new Date();
     let currentYear = now.getFullYear();
     let currentMonth = now.getMonth() + 1;
-    let hasInitializedMonth = false;
     let lastDay = null;
     let currentDate = "";
+    let carryingPrevMonthAtStart = false;
 
-    for (const row of rows) {
-      const raw = String(row[dateIdx] || "").trim();
-      const parts = raw.split(/\s+/);
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const parsed = parseDayToken(row[dateIdx]);
 
-      if (parts.length === 2) {
-        const token = parts[0].toLowerCase();
-        const day = Number.parseInt(parts[1].replace(/^0+/, "") || "0", 10);
+      if (parsed) {
+        const { token, day } = parsed;
 
-        if (Number.isInteger(day) && day >= 1 && day <= 31) {
-          if (monthTokenToNumber[token]) {
-            const nextMonth = monthTokenToNumber[token];
-            if (!hasInitializedMonth) {
-              // 첫 번째로 등장하는 월 토큰 기준 연도 보정
-              if (currentMonth === 12 && nextMonth === 1) {
-                currentYear += 1;
-              } else if (currentMonth === 1 && nextMonth === 12) {
-                currentYear -= 1;
-              }
-              hasInitializedMonth = true;
-            } else {
-              // 이미 월이 초기화된 상태에서 12월 -> 1월로 넘어갈 때 연도 +1
-              if (currentMonth === 12 && nextMonth === 1) {
-                currentYear += 1;
-              }
-            }
-            currentMonth = nextMonth;
-          } else if (weekdays.has(token) && lastDay != null && day < lastDay) {
-            ({ year: currentYear, month: currentMonth } = incrementMonth(currentYear, currentMonth));
-            hasInitializedMonth = true;
+        if (monthTokenToNumber[token]) {
+          currentMonth = monthTokenToNumber[token];
+          carryingPrevMonthAtStart = false;
+        } else if (carryingPrevMonthAtStart) {
+          // 첫 행이 전월 말일(예: Mon 30)이었던 경우, 다음 행부터 본래 월로 복귀
+          ({ year: currentYear, month: currentMonth } = incrementMonth(currentYear, currentMonth));
+          carryingPrevMonthAtStart = false;
+        } else if (weekdays.has(token) && lastDay != null && day < lastDay) {
+          ({ year: currentYear, month: currentMonth } = incrementMonth(currentYear, currentMonth));
+        } else if (lastDay == null && weekdays.has(token) && day >= 25) {
+          const nextParsed = rows.slice(i + 1).map((r) => parseDayToken(r[dateIdx])).find(Boolean);
+          if (nextParsed && nextParsed.day <= 10) {
+            const prev = decrementMonth(currentYear, currentMonth);
+            currentDate = `${prev.year}.${String(prev.month).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
+            lastDay = day;
+            carryingPrevMonthAtStart = true;
+            resolved.set(row, currentDate);
+            continue;
           }
-
-          currentDate = `${currentYear}.${String(currentMonth).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
-          lastDay = day;
         }
+
+        currentDate = `${currentYear}.${String(currentMonth).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
+        lastDay = day;
       }
 
       if (currentDate) resolved.set(row, currentDate);
