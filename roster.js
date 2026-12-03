@@ -603,6 +603,7 @@ function sleep(ms) {
     const now = new Date();
     let currentYear = now.getFullYear();
     let currentMonth = now.getMonth() + 1;
+    let hasInitializedMonth = false;
     let lastDay = null;
     let currentDate = "";
 
@@ -613,12 +614,30 @@ function sleep(ms) {
       if (parts.length === 2) {
         const token = parts[0].toLowerCase();
         const day = Number.parseInt(parts[1].replace(/^0+/, "") || "0", 10);
+
         if (Number.isInteger(day) && day >= 1 && day <= 31) {
           if (monthTokenToNumber[token]) {
-            currentMonth = monthTokenToNumber[token];
+            const nextMonth = monthTokenToNumber[token];
+            if (!hasInitializedMonth) {
+              // 첫 번째로 등장하는 월 토큰 기준 연도 보정
+              if (currentMonth === 12 && nextMonth === 1) {
+                currentYear += 1;
+              } else if (currentMonth === 1 && nextMonth === 12) {
+                currentYear -= 1;
+              }
+              hasInitializedMonth = true;
+            } else {
+              // 이미 월이 초기화된 상태에서 12월 -> 1월로 넘어갈 때 연도 +1
+              if (currentMonth === 12 && nextMonth === 1) {
+                currentYear += 1;
+              }
+            }
+            currentMonth = nextMonth;
           } else if (weekdays.has(token) && lastDay != null && day < lastDay) {
             ({ year: currentYear, month: currentMonth } = incrementMonth(currentYear, currentMonth));
+            hasInitializedMonth = true;
           }
+
           currentDate = `${currentYear}.${String(currentMonth).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
           lastDay = day;
         }
