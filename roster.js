@@ -618,7 +618,6 @@ function sleep(ms) {
     let currentMonth = now.getMonth() + 1;
     let lastDay = null;
     let currentDate = "";
-    let carryingPrevMonthAtStart = false;
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
@@ -628,28 +627,32 @@ function sleep(ms) {
         const { token, day } = parsed;
 
         if (monthTokenToNumber[token]) {
-          currentMonth = monthTokenToNumber[token];
-          carryingPrevMonthAtStart = false;
-        } else if (carryingPrevMonthAtStart) {
-          // 첫 행이 전월 말일(예: Mon 30)이었던 경우, 다음 행부터 본래 월로 복귀
-          ({ year: currentYear, month: currentMonth } = incrementMonth(currentYear, currentMonth));
-          carryingPrevMonthAtStart = false;
-        } else if (weekdays.has(token) && lastDay != null && day < lastDay) {
-          ({ year: currentYear, month: currentMonth } = incrementMonth(currentYear, currentMonth));
+          const nextMonth = monthTokenToNumber[token];
+          if (lastDay != null && currentMonth === 12 && nextMonth === 1) {
+            currentYear += 1;
+          }
+          currentMonth = nextMonth;
+          currentDate = `${currentYear}.${String(currentMonth).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
+          lastDay = day;
         } else if (lastDay == null && weekdays.has(token) && day >= 25) {
           const nextParsed = rows.slice(i + 1).map((r) => parseDayToken(r[dateIdx])).find(Boolean);
           if (nextParsed && nextParsed.day <= 10) {
+            // 첫 행이 전월 말일(예: Mon 30 -> 2026.11.30)인 경우:
+            // 기준 연/월(2026.12)은 건드리지 않고 첫 행 날짜만 전월 말일로 기록
             const prev = decrementMonth(currentYear, currentMonth);
             currentDate = `${prev.year}.${String(prev.month).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
             lastDay = day;
-            carryingPrevMonthAtStart = true;
-            resolved.set(row, currentDate);
-            continue;
+          } else {
+            currentDate = `${currentYear}.${String(currentMonth).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
+            lastDay = day;
           }
+        } else {
+          if (weekdays.has(token) && lastDay != null && day < lastDay) {
+            ({ year: currentYear, month: currentMonth } = incrementMonth(currentYear, currentMonth));
+          }
+          currentDate = `${currentYear}.${String(currentMonth).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
+          lastDay = day;
         }
-
-        currentDate = `${currentYear}.${String(currentMonth).padStart(2, "0")}.${String(day).padStart(2, "0")}`;
-        lastDay = day;
       }
 
       if (currentDate) resolved.set(row, currentDate);
