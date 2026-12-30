@@ -1,4 +1,4 @@
-// ==================== gcal.js 10.09 (DST 자동적용 버전) ====================
+// ==================== gcal.js 10.20 (DST 자동적용 + 공항별 TZ 저장) ====================
 import fs from "fs";
 import path from "path";
 import { google } from "googleapis";
@@ -15,8 +15,8 @@ let creds;
 try {
   creds = GOOGLE_CALENDAR_CREDENTIALS.trim().startsWith("{")
     ? JSON.parse(GOOGLE_CALENDAR_CREDENTIALS)
-    : JSON.parse(fs.readFileSync(GOOGLE_CALENDAR_CREDENTIALS,"utf-8"));
-} catch(e) { console.error("❌ GOOGLE_CALENDAR_CREDENTIALS 파싱 실패:", e.message); process.exit(1); }
+    : JSON.parse(fs.readFileSync(GOOGLE_CALENDAR_CREDENTIALS, "utf-8"));
+} catch (e) { console.error("❌ GOOGLE_CALENDAR_CREDENTIALS 파싱 실패:", e.message); process.exit(1); }
 
 // ------------------- 공항 TimeZone (DST 자동 적용용) -------------------
 const AIRPORT_TIMEZONES = {
@@ -27,10 +27,30 @@ const AIRPORT_TIMEZONES = {
   NRT: "Asia/Tokyo",
   HKG: "Asia/Hong_Kong",
   DAC: "Asia/Dhaka",
-  HNL: "Pacific/Honolulu", // ✅ 추가됨 (UTC−10, DST 없음)
-  ESB: "Europe/Istanbul",  // ✅ 추가됨 (UTC+3, DST 없음)
-  BKK: "Asia/Bangkok", // ✅ 추가됨 (UTC+7, DST 없음)
+  HNL: "Pacific/Honolulu", // UTC-10, DST 없음
+  ESB: "Europe/Istanbul",  // UTC+3, DST 없음
+  BKK: "Asia/Bangkok",     // UTC+7, DST 없음
 };
+
+const DEFAULT_TIMEZONE = AIRPORT_TIMEZONES["ICN"];
+const missingAirports = new Set();
+
+function getAirportTimeZone(airport, contextLabel = "") {
+  const code = String(airport || "").trim().toUpperCase();
+  if (!code) {
+    return DEFAULT_TIMEZONE;
+  }
+  const tz = AIRPORT_TIMEZONES[code];
+  if (!tz) {
+    if (!missingAirports.has(code)) {
+      missingAirports.add(code);
+      const ctx = contextLabel ? ` (${contextLabel})` : "";
+      console.warn(`⚠️ 미등록 공항 코드 '${code}'${ctx} → 기본 타임존 '${DEFAULT_TIMEZONE}' 사용`);
+    }
+    return DEFAULT_TIMEZONE;
+  }
+  return tz;
+}
 
 // ------------------- 유틸 함수 -------------------
 function getTimeZoneOffsetMs(date, timeZone) {
@@ -56,12 +76,34 @@ function getTimeZoneOffsetMs(date, timeZone) {
   return zonedAsUtc - date.getTime();
 }
 
-function parseHHMMOffset(str, baseDateStr, airport) {
-  if(!str) return null;
-  const match = str.match(/^(\d{2})(\d{2})([+-]\d+)?$/);
-  if(!match) return null;
+function formatOffsetISO(date, timeZone) {
+  const offsetMs = getTimeZoneOffsetMs(date, timeZone);
+  const sign = offsetMs >= 0 ? "+" : "-";
+  const totalMinutes = Math.round(Math.abs(offsetMs) / 60000);
+  const offsetHH = String(Math.floor(totalMinutes / 60)).padStart(2, "0");
+  const offsetMM = String(totalMinutes % 60).padStart(2, "0");
+
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]));
+
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${sign}${offsetHH}:${offsetMM}`;
+}
+
+function parseHHMMOffset(str, baseDateStr, airport, contextLabel = "") {
+  if (!str) return null;
+  const match = String(str).trim().match(/^(\d{2})(\d{2})([+-]\d+)?$/);
+  if (!match) return null;
   const [, hh, mm, offset] = match;
-  const tz = AIRPORT_TIMEZONES[airport] || AIRPORT_TIMEZONES["ICN"];
+  const tz = getAirportTimeZone(airport, contextLabel);
 
   // baseDateStr 형식: YYYY-MM-DD
   const [year, month, day] = baseDateStr.split("-").map(Number);
@@ -80,16 +122,16 @@ function parseHHMMOffset(str, baseDateStr, airport) {
 }
 
 function convertDate(input) {
-  if(!input || typeof input !== "string") return input;
+  if (!input || typeof input !== "string") return input;
   const m = input.match(/\d{1,2}/);
-  if(!m) return null;
-  const day = String(m[0]).padStart(2,"0");
+  if (!m) return null;
+  const day = String(m[0]).padStart(2, "0");
   const now = new Date();
-  let month = now.getUTCMonth()+1;
-  if(parseInt(day) < now.getUTCDate()-15) month +=1;
+  let month = now.getUTCMonth() + 1;
+  if (parseInt(day, 10) < now.getUTCDate() - 15) month += 1;
   let year = now.getUTCFullYear();
-  if(month>12){ month=1; year+=1; }
-  return `${year}-${String(month).padStart(2,"0")}-${day}`;
+  if (month > 12) { month = 1; year += 1; }
+  return `${year}-${String(month).padStart(2, "0")}-${day}`;
 }
 
 const MONTH_NAMES = {
@@ -111,11 +153,11 @@ const WEEKDAY_RE = /\b(mon|tue|wed|thu|fri|sat|sun)\b/i;
 const WEEKDAY_INDEX = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
 function formatYMD(year, month, day) {
-  return `${year}-${String(month).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 function nextMonth(year, month) {
-  if(month === 12) return { year: year + 1, month: 1 };
+  if (month === 12) return { year: year + 1, month: 1 };
   return { year, month: month + 1 };
 }
 
@@ -125,34 +167,34 @@ function addMonths(year, month, delta) {
 }
 
 function findMonthMatchingWeekday(year, month, day, weekdayToken) {
-  if(!weekdayToken) return null;
+  if (!weekdayToken) return null;
   const expected = WEEKDAY_INDEX[weekdayToken];
-  if(expected === undefined) return null;
+  if (expected === undefined) return null;
 
-  for(const delta of [0, 1, 2, -1]) {
+  for (const delta of [0, 1, 2, -1]) {
     const candidate = addMonths(year, month, delta);
     const actual = new Date(Date.UTC(candidate.year, candidate.month - 1, day)).getUTCDay();
-    if(actual === expected) return candidate;
+    if (actual === expected) return candidate;
   }
   return null;
 }
 
 function parseRosterDateText(input) {
-  if(!input || typeof input !== "string") return null;
+  if (!input || typeof input !== "string") return null;
   const dayMatch = input.match(/\d{1,2}/);
-  if(!dayMatch) return null;
+  if (!dayMatch) return null;
 
   let explicitMonth = null;
   let weekday = null;
   const monthMatch = input.match(/\b([A-Za-z]{3,9})\b/g);
-  if(monthMatch) {
-    for(const token of monthMatch) {
+  if (monthMatch) {
+    for (const token of monthMatch) {
       const key = token.toLowerCase();
-      if(MONTH_NAMES[key]) {
+      if (MONTH_NAMES[key]) {
         explicitMonth = MONTH_NAMES[key];
         break;
       }
-      if(WEEKDAY_INDEX[key] !== undefined) weekday = key;
+      if (WEEKDAY_INDEX[key] !== undefined) weekday = key;
     }
   }
 
@@ -172,20 +214,20 @@ function resolveRosterDateSequence(rows, dateIndex) {
   let lastDay = null;
   let currentDate = null;
 
-  for(const row of rows) {
+  for (const row of rows) {
     const parsed = parseRosterDateText(row[dateIndex]);
 
-    if(parsed) {
-      if(parsed.explicitMonth) {
-        if(parsed.explicitMonth < month && month - parsed.explicitMonth > 6) year += 1;
+    if (parsed) {
+      if (parsed.explicitMonth) {
+        if (parsed.explicitMonth < month && month - parsed.explicitMonth > 6) year += 1;
         month = parsed.explicitMonth;
-      } else if(lastDay !== null && parsed.hasWeekday && parsed.day < lastDay) {
+      } else if (lastDay !== null && parsed.hasWeekday && parsed.day < lastDay) {
         const next = nextMonth(year, month);
         year = next.year;
         month = next.month;
-      } else if(parsed.weekday) {
+      } else if (parsed.weekday) {
         const matched = findMonthMatchingWeekday(year, month, parsed.day, parsed.weekday);
-        if(matched) {
+        if (matched) {
           year = matched.year;
           month = matched.month;
         }
@@ -195,19 +237,15 @@ function resolveRosterDateSequence(rows, dateIndex) {
       lastDay = parsed.day;
     }
 
-    if(currentDate) resolved.set(row, currentDate);
+    if (currentDate) resolved.set(row, currentDate);
   }
 
   return resolved;
 }
 
 // ------------------- Google Calendar 초기화 -------------------
-const auth = new google.auth.GoogleAuth({ credentials: creds, scopes:["https://www.googleapis.com/auth/calendar"] });
-const calendar = google.calendar({ version:"v3", auth });
-
-function eventStartDate(ev) {
-  return ev.start?.dateTime ? new Date(ev.start.dateTime).toISOString().slice(0,10) : ev.start?.date;
-}
+const auth = new google.auth.GoogleAuth({ credentials: creds, scopes: ["https://www.googleapis.com/auth/calendar"] });
+const calendar = google.calendar({ version: "v3", auth });
 
 // ------------------- 기존 gcal.js 이벤트 삭제 -------------------
 
@@ -259,141 +297,149 @@ async function deleteExistingGcalEvents() {
 }
 
 // ------------------- Event Insert Retry & Throttle -------------------
-async function insertEventWithRetry(eventBody,retries=5){
-  for(let i=0;i<retries;i++){
-    try{ await calendar.events.insert(eventBody); return; }
-    catch(e){
-      if(e.code===403 && e.errors?.some(err=>err.reason==="rateLimitExceeded")){
-        const delayMs = Math.pow(2,i)*1000;
+async function insertEventWithRetry(eventBody, retries = 5) {
+  for (let i = 0; i < retries; i++) {
+    try { await calendar.events.insert(eventBody); return; }
+    catch (e) {
+      if (e.code === 403 && e.errors?.some(err => err.reason === "rateLimitExceeded")) {
+        const delayMs = Math.pow(2, i) * 1000;
         console.log(`⚠️ Rate limit exceeded, retry in ${delayMs}ms...`);
-        await new Promise(res=>setTimeout(res,delayMs));
+        await new Promise(res => setTimeout(res, delayMs));
       } else throw e;
     }
   }
   throw new Error("Max retries exceeded for event insertion");
 }
-function delay(ms){ return new Promise(res=>setTimeout(res,ms)); }
+function delay(ms) { return new Promise(res => setTimeout(res, ms)); }
 
 // ------------------- Main -------------------
-(async()=>{
-  console.log("🚀 Google Calendar 업로드 시작 (DST 자동적용 버전 10.18)");
+(async () => {
+  console.log("🚀 Google Calendar 업로드 시작 (DST 자동적용 + 공항별 TZ 저장 10.20)");
 
-  const rosterPath = path.join(process.cwd(),"public","roster.json");
-  if(!fs.existsSync(rosterPath)){ console.error("❌ roster.json 없음"); process.exit(1); }
-  const rosterRaw = JSON.parse(fs.readFileSync(rosterPath,"utf-8"));
+  const rosterPath = path.join(process.cwd(), "public", "roster.json");
+  if (!fs.existsSync(rosterPath)) { console.error("❌ roster.json 없음"); process.exit(1); }
+  const rosterRaw = JSON.parse(fs.readFileSync(rosterPath, "utf-8"));
   const values = rosterRaw.values;
-  if(!Array.isArray(values) || values.length<2){ console.error("❌ 데이터 없음"); process.exit(1); }
+  if (!Array.isArray(values) || values.length < 2) { console.error("❌ 데이터 없음"); process.exit(1); }
 
-  
-const headers = values[0];
-const idx = {};
-headers.forEach((h, i) => {
-  idx[String(h).trim()] = i;
-});
+  const headers = values[0];
+  const idx = {};
+  headers.forEach((h, i) => {
+    idx[String(h).trim()] = i;
+  });
 
-const requiredHeaders = [
-  "Date", "Activity", "From", "To", "STD(L)", "STA(L)"
-];
+  const requiredHeaders = [
+    "Date", "Activity", "From", "To", "STD(L)", "STA(L)"
+  ];
 
-const missingHeaders = requiredHeaders.filter(
-  h => idx[h] === undefined
-);
-
-if (missingHeaders.length > 0) {
-  throw new Error(
-    `❌ 필수 헤더 누락: ${missingHeaders.join(", ")} — 기존 일정 삭제 중단`
+  const missingHeaders = requiredHeaders.filter(
+    h => idx[h] === undefined
   );
-}
 
-const resolvedDates = resolveRosterDateSequence(
-  values.slice(1),
-  idx["Date"]
-);
+  if (missingHeaders.length > 0) {
+    throw new Error(
+      `❌ 필수 헤더 누락: ${missingHeaders.join(", ")} — 기존 일정 삭제 중단`
+    );
+  }
 
-const validActivityCount = values.slice(1).filter(row =>
-  String(row[idx["Activity"]] || "").trim() !== ""
-).length;
+  const resolvedDates = resolveRosterDateSequence(
+    values.slice(1),
+    idx["Date"]
+  );
 
-if (validActivityCount === 0) {
-  throw new Error("❌ 유효한 일정이 없어 기존 일정 삭제를 중단합니다.");
-}
+  const validActivityCount = values.slice(1).filter(row =>
+    String(row[idx["Activity"]] || "").trim() !== ""
+  ).length;
 
-console.log(`📋 등록 대상 일정: ${validActivityCount}개`);
-await deleteExistingGcalEvents();
+  if (validActivityCount === 0) {
+    throw new Error("❌ 유효한 일정이 없어 기존 일정 삭제를 중단합니다.");
+  }
 
+  console.log(`📋 등록 대상 일정: ${validActivityCount}개`);
+  await deleteExistingGcalEvents();
 
-for(let r=1;r<values.length;r++){
+  let insertedCount = 0;
+
+  for (let r = 1; r < values.length; r++) {
     const row = values[r];
     const activity = row[idx["Activity"]];
-    if(!activity||!activity.trim()) continue;
+    if (!activity || !activity.trim()) continue;
 
     const rawDate = row[idx["Date"]];
     const convDate = resolvedDates.get(row) || convertDate(rawDate);
-    if(!convDate) continue;
-   
-    const from = row[idx["From"]] || "ICN";
-    const to = row[idx["To"]] || "";
+    if (!convDate) continue;
+
+    const from = String(row[idx["From"]] || "ICN").trim().toUpperCase() || "ICN";
+    const toRaw = String(row[idx["To"]] || "").trim().toUpperCase();
+    const to = toRaw || from;
     const stdLStr = row[idx["STD(L)"]] || "0000";
     const staLStr = row[idx["STA(L)"]] || "0000";
     const stdZStr = row[idx["STD(Z)"]] || "";
     const staZStr = row[idx["STA(Z)"]] || "";
-    const ciLStr  = row[idx["C/I(L)"]] || "0000";
-    const blhStr  = row[idx["BLH"]]   || "00:00";
+    const ciLStr = row[idx["C/I(L)"]] || "0000";
+    const blhStr = row[idx["BLH"]] || "00:00";
 
     // ALL-DAY 이벤트
-    if(/REST|OFF|ETC/i.test(activity) || stdLStr==="0000" || staLStr==="0000"){
+    if (/REST|OFF|ETC/i.test(activity) || stdLStr === "0000" || staLStr === "0000") {
       await insertEventWithRetry({
         calendarId: CALENDAR_ID,
-        requestBody:{
+        requestBody: {
           summary: activity,
           start: { date: convDate },
           end: {
-          date: new Date(
-           Date.parse(convDate + "T00:00:00Z") + 86400000
-          ).toISOString().slice(0, 10),
+            date: new Date(
+              Date.parse(convDate + "T00:00:00Z") + 86400000
+            ).toISOString().slice(0, 10),
+          },
+          description: `CREATED_BY_GCALJS\nCrew: ${row[idx["Crew"]] || ""}`,
         },
-          description:`CREATED_BY_GCALJS\nCrew: ${row[idx["Crew"]]||""}`
-        }
       });
+      insertedCount++;
       console.log(`✅ ALL-DAY 추가: ${activity} (${convDate})`);
       await delay(200);
       continue;
     }
 
     // Flight 이벤트
-    const startLocal = parseHHMMOffset(stdLStr, convDate, from);
-    const endLocal   = parseHHMMOffset(staLStr, convDate, to);
-    if(!startLocal || !endLocal) continue;
-    
-if (endLocal <= startLocal) {
-  const hasDayOffset = /[+-]\d+$/.test(String(staLStr));
+    const fromTz = getAirportTimeZone(from, `${activity} From`);
+    const toTz = getAirportTimeZone(to, `${activity} To`);
 
-  // STA에 이미 날짜 오프셋이 지정되어 있으면
-  // 중복으로 하루를 더하지 않습니다.
-  if (!hasDayOffset) {
-    const nextDay = new Date(`${convDate}T00:00:00Z`);
-    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
-    const nextDateStr = nextDay.toISOString().slice(0, 10);
+    const startLocal = parseHHMMOffset(stdLStr, convDate, from, `${activity} STD`);
+    const endLocal = parseHHMMOffset(staLStr, convDate, to, `${activity} STA`);
+    if (!startLocal || !endLocal) continue;
 
-    const correctedEnd = parseHHMMOffset(
-      staLStr,
-      nextDateStr,
-      to
-    );
+    if (endLocal <= startLocal) {
+      const hasDayOffset = /[+-]\d+$/.test(String(staLStr));
 
-    if (!correctedEnd || correctedEnd <= startLocal) {
-      console.warn(`⚠️ 도착 시각 오류: ${activity} (${convDate})`);
-      continue;
+      // STA에 이미 날짜 오프셋이 지정되어 있으면 중복으로 하루를 더하지 않습니다.
+      if (!hasDayOffset) {
+        const nextDay = new Date(`${convDate}T00:00:00Z`);
+        nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+        const nextDateStr = nextDay.toISOString().slice(0, 10);
+
+        const correctedEnd = parseHHMMOffset(
+          staLStr,
+          nextDateStr,
+          to,
+          `${activity} STA+1`
+        );
+
+        if (!correctedEnd || correctedEnd <= startLocal) {
+          console.warn(`⚠️ 도착 시각 오류: ${activity} (${convDate})`);
+          continue;
+        }
+
+        endLocal.setTime(correctedEnd.getTime());
+      } else {
+        console.warn(
+          `⚠️ STA 날짜 오프셋 확인 필요: ${activity} (${staLStr})`
+        );
+        continue;
+      }
     }
 
-    endLocal.setTime(correctedEnd.getTime());
-  } else {
-    console.warn(
-      `⚠️ STA 날짜 오프셋 확인 필요: ${activity} (${staLStr})`
-    );
-    continue;
-  }
-}
+    const startIso = formatOffsetISO(startLocal, fromTz);
+    const endIso = formatOffsetISO(endLocal, toTz);
 
     const description = `
 Activity: ${activity}
@@ -409,17 +455,21 @@ CREATED_BY_GCALJS
 
     await insertEventWithRetry({
       calendarId: CALENDAR_ID,
-      requestBody:{
+      requestBody: {
         summary: activity,
-        location: `${from} → ${to}`,
+        location: `${from} → ${toRaw || from}`,
         description,
-        start:{dateTime:startLocal.toISOString(), timeZone: "UTC"},
-        end:{dateTime:endLocal.toISOString(), timeZone: "UTC"},
-      }
+        start: { dateTime: startIso, timeZone: fromTz },
+        end: { dateTime: endIso, timeZone: toTz },
+      },
     });
-    console.log(`✅ 비행 추가 (DST): ${activity} (${from}→${to}) [${startLocal.toISOString()}]`);
+    insertedCount++;
+    console.log(`✅ 비행 추가: ${activity} (${from}→${toRaw || from}) [${startIso} (${fromTz}) ~ ${endIso} (${toTz})]`);
     await delay(200);
   }
 
-  console.log("✅ Google Calendar 업로드 완료 (DST 자동적용)");
+  if (missingAirports.size > 0) {
+    console.warn(`⚠️ 미등록 공항 요약 (${[...missingAirports].join(", ")}) → AIRPORT_TIMEZONES 추가 권장`);
+  }
+  console.log(`✅ Google Calendar 업로드 완료: ${insertedCount}개 등록`);
 })();
