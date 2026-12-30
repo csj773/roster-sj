@@ -1,4 +1,4 @@
-// ==================== gcal.js 10.20 (DST 자동적용 + 공항별 TZ 저장) ====================
+// ==================== gcal.js 10.21 (전 편수 TZ 자동적용 + 편명 오버라이드) ====================
 import fs from "fs";
 import path from "path";
 import { google } from "googleapis";
@@ -21,10 +21,13 @@ try {
 // ------------------- 공항 TimeZone (DST 자동 적용용) -------------------
 const AIRPORT_TIMEZONES = {
   ICN: "Asia/Seoul",
+  IAD: "America/New_York", // EST/EDT 자동 적용
+  EWR: "America/New_York", // EST/EDT 자동 적용
+  JFK: "America/New_York",
   LAX: "America/Los_Angeles",
   SFO: "America/Los_Angeles",
-  EWR: "America/New_York",
   NRT: "Asia/Tokyo",
+  HND: "Asia/Tokyo",
   HKG: "Asia/Hong_Kong",
   DAC: "Asia/Dhaka",
   HNL: "Pacific/Honolulu", // UTC-10, DST 없음
@@ -32,14 +35,25 @@ const AIRPORT_TIMEZONES = {
   BKK: "Asia/Bangkok",     // UTC+7, DST 없음
 };
 
+// 특정 편명만 출발/도착 TZ를 강제 지정하고 싶을 때만 사용 (나머지 전 편수는 공항 TZ 자동 적용)
+const FLIGHT_TZ_OVERRIDES = {
+  YP136: { fromTz: "America/New_York", toTz: "Asia/Seoul" },
+  YP132: { fromTz: "America/New_York", toTz: "Asia/Seoul" },
+};
+
 const DEFAULT_TIMEZONE = AIRPORT_TIMEZONES["ICN"];
 const missingAirports = new Set();
 
+function normalizeFlightCode(activity) {
+  const upper = String(activity || "").trim().toUpperCase();
+  const match = upper.match(/[A-Z]{2,3}\s*\d+/);
+  return match ? match[0].replace(/\s+/g, "") : upper.replace(/\s+/g, "");
+}
+
 function getAirportTimeZone(airport, contextLabel = "") {
   const code = String(airport || "").trim().toUpperCase();
-  if (!code) {
-    return DEFAULT_TIMEZONE;
-  }
+  if (!code) return DEFAULT_TIMEZONE;
+
   const tz = AIRPORT_TIMEZONES[code];
   if (!tz) {
     if (!missingAirports.has(code)) {
@@ -50,6 +64,23 @@ function getAirportTimeZone(airport, contextLabel = "") {
     return DEFAULT_TIMEZONE;
   }
   return tz;
+}
+
+function resolveFlightTimeZones(activity, from, to) {
+  const flightCode = normalizeFlightCode(activity);
+  const override = FLIGHT_TZ_OVERRIDES[flightCode];
+
+  const fromTz =
+    override?.fromTz ||
+    override?.timeZone ||
+    getAirportTimeZone(from, `${activity} From`);
+
+  const toTz =
+    override?.toTz ||
+    override?.timeZone ||
+    getAirportTimeZone(to, `${activity} To`);
+
+  return { fromTz, toTz, flightCode, overridden: Boolean(override) };
 }
 
 // ------------------- 유틸 함수 -------------------
@@ -98,24 +129,21 @@ function formatOffsetISO(date, timeZone) {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${sign}${offsetHH}:${offsetMM}`;
 }
 
-function parseHHMMOffset(str, baseDateStr, airport, contextLabel = "") {
+function parseHHMMOffset(str, baseDateStr, tzOrAirport, contextLabel = "", isDirectTz = false) {
   if (!str) return null;
   const match = String(str).trim().match(/^(\d{2})(\d{2})([+-]\d+)?$/);
   if (!match) return null;
   const [, hh, mm, offset] = match;
-  const tz = getAirportTimeZone(airport, contextLabel);
+  const tz = isDirectTz ? tzOrAirport : getAirportTimeZone(tzOrAirport, contextLabel);
 
-  // baseDateStr 형식: YYYY-MM-DD
   const [year, month, day] = baseDateStr.split("-").map(Number);
   const dayOffset = offset ? Number(offset) : 0;
   const localWallTimeAsUtc = Date.UTC(year, month - 1, day + dayOffset, Number(hh), Number(mm));
 
-  // 로컬 시스템 타임존 파싱을 피하고, 공항 타임존의 offset만 이용해 UTC instant로 변환한다.
   const firstGuess = new Date(localWallTimeAsUtc);
   let offsetMs = getTimeZoneOffsetMs(firstGuess, tz);
   let utcTime = new Date(localWallTimeAsUtc - offsetMs);
 
-  // DST 전환 경계에서는 변환 후 offset이 달라질 수 있어 한 번 더 보정한다.
   offsetMs = getTimeZoneOffsetMs(utcTime, tz);
   utcTime = new Date(localWallTimeAsUtc - offsetMs);
   return utcTime;
@@ -248,11 +276,6 @@ const auth = new google.auth.GoogleAuth({ credentials: creds, scopes: ["https://
 const calendar = google.calendar({ version: "v3", auth });
 
 // ------------------- 기존 gcal.js 이벤트 삭제 -------------------
-
-/**
- * CREATED_BY_GCALJS 표시가 있는 기존 생성 일정 전체 삭제
- * roster 날짜와 관계없이 매번 전체 재작성
- */
 async function deleteExistingGcalEvents() {
   console.log("🗑 기존 gcal.js 생성 일정 전체 삭제 시작...");
 
@@ -314,7 +337,7 @@ function delay(ms) { return new Promise(res => setTimeout(res, ms)); }
 
 // ------------------- Main -------------------
 (async () => {
-  console.log("🚀 Google Calendar 업로드 시작 (DST 자동적용 + 공항별 TZ 저장 10.20)");
+  console.log("🚀 Google Calendar 업로드 시작 (전 편수 TZ 자동적용 10.21)");
 
   const rosterPath = path.join(process.cwd(), "public", "roster.json");
   if (!fs.existsSync(rosterPath)) { console.error("❌ roster.json 없음"); process.exit(1); }
@@ -328,25 +351,13 @@ function delay(ms) { return new Promise(res => setTimeout(res, ms)); }
     idx[String(h).trim()] = i;
   });
 
-  const requiredHeaders = [
-    "Date", "Activity", "From", "To", "STD(L)", "STA(L)"
-  ];
-
-  const missingHeaders = requiredHeaders.filter(
-    h => idx[h] === undefined
-  );
-
+  const requiredHeaders = ["Date", "Activity", "From", "To", "STD(L)", "STA(L)"];
+  const missingHeaders = requiredHeaders.filter(h => idx[h] === undefined);
   if (missingHeaders.length > 0) {
-    throw new Error(
-      `❌ 필수 헤더 누락: ${missingHeaders.join(", ")} — 기존 일정 삭제 중단`
-    );
+    throw new Error(`❌ 필수 헤더 누락: ${missingHeaders.join(", ")} — 기존 일정 삭제 중단`);
   }
 
-  const resolvedDates = resolveRosterDateSequence(
-    values.slice(1),
-    idx["Date"]
-  );
-
+  const resolvedDates = resolveRosterDateSequence(values.slice(1), idx["Date"]);
   const validActivityCount = values.slice(1).filter(row =>
     String(row[idx["Activity"]] || "").trim() !== ""
   ).length;
@@ -387,9 +398,7 @@ function delay(ms) { return new Promise(res => setTimeout(res, ms)); }
           summary: activity,
           start: { date: convDate },
           end: {
-            date: new Date(
-              Date.parse(convDate + "T00:00:00Z") + 86400000
-            ).toISOString().slice(0, 10),
+            date: new Date(Date.parse(convDate + "T00:00:00Z") + 86400000).toISOString().slice(0, 10),
           },
           description: `CREATED_BY_GCALJS\nCrew: ${row[idx["Crew"]] || ""}`,
         },
@@ -400,40 +409,28 @@ function delay(ms) { return new Promise(res => setTimeout(res, ms)); }
       continue;
     }
 
-    // Flight 이벤트
-    const fromTz = getAirportTimeZone(from, `${activity} From`);
-    const toTz = getAirportTimeZone(to, `${activity} To`);
+    // Flight 이벤트: 오버라이드 우선, 없으면 From/To 공항 TZ 자동 적용
+    const { fromTz, toTz, overridden } = resolveFlightTimeZones(activity, from, to);
 
-    const startLocal = parseHHMMOffset(stdLStr, convDate, from, `${activity} STD`);
-    const endLocal = parseHHMMOffset(staLStr, convDate, to, `${activity} STA`);
+    const startLocal = parseHHMMOffset(stdLStr, convDate, fromTz, `${activity} STD`, true);
+    const endLocal = parseHHMMOffset(staLStr, convDate, toTz, `${activity} STA`, true);
     if (!startLocal || !endLocal) continue;
 
     if (endLocal <= startLocal) {
       const hasDayOffset = /[+-]\d+$/.test(String(staLStr));
-
-      // STA에 이미 날짜 오프셋이 지정되어 있으면 중복으로 하루를 더하지 않습니다.
       if (!hasDayOffset) {
         const nextDay = new Date(`${convDate}T00:00:00Z`);
         nextDay.setUTCDate(nextDay.getUTCDate() + 1);
         const nextDateStr = nextDay.toISOString().slice(0, 10);
 
-        const correctedEnd = parseHHMMOffset(
-          staLStr,
-          nextDateStr,
-          to,
-          `${activity} STA+1`
-        );
-
+        const correctedEnd = parseHHMMOffset(staLStr, nextDateStr, toTz, `${activity} STA+1`, true);
         if (!correctedEnd || correctedEnd <= startLocal) {
           console.warn(`⚠️ 도착 시각 오류: ${activity} (${convDate})`);
           continue;
         }
-
         endLocal.setTime(correctedEnd.getTime());
       } else {
-        console.warn(
-          `⚠️ STA 날짜 오프셋 확인 필요: ${activity} (${staLStr})`
-        );
+        console.warn(`⚠️ STA 날짜 오프셋 확인 필요: ${activity} (${staLStr})`);
         continue;
       }
     }
@@ -464,7 +461,8 @@ CREATED_BY_GCALJS
       },
     });
     insertedCount++;
-    console.log(`✅ 비행 추가: ${activity} (${from}→${toRaw || from}) [${startIso} (${fromTz}) ~ ${endIso} (${toTz})]`);
+    const modeTag = overridden ? "OVERRIDE" : "AUTO";
+    console.log(`✅ 비행 추가 [${modeTag}]: ${activity} (${from}→${toRaw || from}) [${startIso} (${fromTz}) ~ ${endIso} (${toTz})]`);
     await delay(200);
   }
 
